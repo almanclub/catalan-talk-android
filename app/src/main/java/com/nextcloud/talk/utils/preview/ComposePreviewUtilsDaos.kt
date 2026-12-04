@@ -16,6 +16,7 @@ import com.nextcloud.talk.data.database.model.ChatBlockEntity
 import com.nextcloud.talk.data.database.model.ChatMessageEntity
 import com.nextcloud.talk.data.database.model.SendStatus
 import com.nextcloud.talk.data.database.model.ConversationEntity
+import com.nextcloud.talk.data.database.model.FederatedUploadReferenceEntity
 import com.nextcloud.talk.data.storage.ArbitraryStoragesRepository
 import com.nextcloud.talk.data.storage.model.ArbitraryStorage
 import com.nextcloud.talk.data.storage.model.ArbitraryStorageEntity
@@ -70,6 +71,18 @@ class DummyChatMessagesDaoImpl : ChatMessagesDao {
 
     override suspend fun hasServerCopyOfReferenceId(internalConversationId: String, referenceId: String): Boolean =
         false
+
+    override suspend fun addFederatedUploadReference(reference: FederatedUploadReferenceEntity) = Unit
+
+    override suspend fun getUploadReferencesForFederatedFiles(
+        conversationId: String,
+        fileReferences: List<String>
+    ): List<String> = emptyList()
+
+    override suspend fun getFederatedFileReferences(conversationId: String, uploadReference: String): List<String> =
+        emptyList()
+
+    override suspend fun deleteOldFederatedUploadReferences(before: Long) = Unit
 
     override fun getChatMessageForConversation(
         internalConversationId: String,

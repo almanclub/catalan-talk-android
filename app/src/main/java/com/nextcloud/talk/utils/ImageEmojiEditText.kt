@@ -7,6 +7,7 @@
 package com.nextcloud.talk.utils
 
 import android.content.Context
+import android.content.ClipboardManager
 import android.net.Uri
 import android.util.AttributeSet
 import android.view.inputmethod.EditorInfo
@@ -29,7 +30,7 @@ https://developer.android.com/guide/topics/text/image-keyboard
 class ImageEmojiEditText : EmojiEditText {
 
     // Callback function to be called when the user selects an image, pass image Uri
-    lateinit var onCommitContentListener: ((Uri) -> Unit)
+    lateinit var onCommitContentListener: ((Uri, () -> Unit) -> Unit)
 
     constructor(context: Context) : super(context)
     constructor(context: Context, attrs: AttributeSet) : super(context, attrs)
@@ -58,13 +59,33 @@ class ImageEmojiEditText : EmojiEditText {
                 }
 
                 if (::onCommitContentListener.isInitialized) {
-                    onCommitContentListener.invoke(inputContentInfo.contentUri)
+                    onCommitContentListener.invoke(inputContentInfo.contentUri) {
+                        if (lacksPermission) inputContentInfo.releasePermission()
+                    }
                     return@OnCommitContentListener true
                 } else {
+                    if (lacksPermission) inputContentInfo.releasePermission()
                     return@OnCommitContentListener false
                 }
             }
 
         return InputConnectionCompat.createWrapper(ic!!, editorInfo, callback)
+    }
+
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if ((id == android.R.id.paste || id == android.R.id.pasteAsPlainText) &&
+            ::onCommitContentListener.isInitialized
+        ) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = clipboard.primaryClip
+            if (clip != null && clip.description.hasMimeType("image/*")) {
+                val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                if (uris.isNotEmpty()) {
+                    uris.forEach { onCommitContentListener(it) {} }
+                    return true
+                }
+            }
+        }
+        return super.onTextContextMenuItem(id)
     }
 }

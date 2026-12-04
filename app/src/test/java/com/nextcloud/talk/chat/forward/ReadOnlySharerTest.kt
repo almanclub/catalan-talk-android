@@ -15,6 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
+@Suppress("TooManyFunctions")
 class ReadOnlySharerTest {
 
     private fun sharer(api: ForwardApi) = ReadOnlySharer(api, newUuid = { "uuid-1" })
@@ -26,7 +27,7 @@ class ReadOnlySharerTest {
 
             val unreached = sharer(api).share("photo.jpg", listOf(CAROL, DAVE)) { api.calls += "place $it" }
 
-            assertEquals(emptyList<String>(), unreached)
+            assertEquals(emptyList<String>(), unreached.unreached)
             assertEquals(
                 listOf(
                     "mkcol /Talk-forwarded",
@@ -46,7 +47,7 @@ class ReadOnlySharerTest {
 
             val unreached = sharer(api).share("photo.jpg", listOf(CAROL, DAVE)) {}
 
-            assertEquals(listOf(CAROL.shareWith), unreached)
+            assertEquals(listOf(CAROL.shareWith), unreached.unreached)
             assertTrue(api.calls.last().endsWith("read-only with 0:dave"))
         }
 
@@ -74,9 +75,74 @@ class ReadOnlySharerTest {
     }
 
     @Test
+    fun theFileIsNotPlacedWhenTheRootFolderCouldNotBeCreated() {
+        val api = FakeForwardApi(
+            members = emptyList(),
+            folderStatuses = mapOf("/Talk-forwarded" to HTTP_INSUFFICIENT_STORAGE)
+        )
+
+        assertThrows(IOException::class.java) {
+            runBlocking { sharer(api).share("photo.jpg", listOf(CAROL)) { api.calls += "place $it" } }
+        }
+        assertEquals(listOf("mkcol /Talk-forwarded"), api.calls)
+    }
+
+    @Test
+    fun anExistingRootFolderCanBeReused() =
+        runTest {
+            val api = FakeForwardApi(
+                members = emptyList(),
+                folderStatuses = mapOf("/Talk-forwarded" to HTTP_METHOD_NOT_ALLOWED)
+            )
+
+            val unreached = sharer(api).share("photo.jpg", listOf(CAROL)) { api.calls += "place $it" }
+
+            assertTrue(unreached.unreached.isEmpty())
+            assertTrue(api.calls.contains("place /Talk-forwarded/uuid-1/photo.jpg"))
+        }
+
+    @Test
+    fun receivedFilesWithTheSameNameDoNotCauseResharing() =
+        runTest {
+            val api = FakeForwardApi(
+                members = emptyList(),
+                receivedMountpoints = setOf("/photo.jpg", "/photo (2).jpg")
+            )
+
+            sharer(api).share("photo.jpg", listOf(CAROL)) { api.calls += "place $it" }
+
+            assertTrue(api.calls.contains("place /Talk-forwarded/uuid-1/photo (3).jpg"))
+            assertTrue(
+                api.calls.contains("share /Talk-forwarded/uuid-1/photo (3).jpg read-only with 6:${CAROL.shareWith}")
+            )
+        }
+
+    @Test
+    fun theNoticeUsesTheRenamedFile() =
+        runTest {
+            val api = FakeForwardApi(members = emptyList(), receivedMountpoints = setOf("/photo.jpg"))
+            val upload = UPLOAD.copy(notice = { "notice $it" })
+
+            sharer(api).shareUpload(upload, listOf(CAROL), beforeSend = {}) {}
+
+            assertEquals(
+                "message \"Our trip\nnotice photo (2).jpg\" silent=false ref=cf1:1 replyTo=42",
+                api.calls.last()
+            )
+        }
+
+    @Test
     fun theReadOnlyNoticeFollowsTheCaption() {
         assertEquals("Our trip\nnotice", readOnlyShareMessage("Our trip", "notice"))
         assertEquals("notice", readOnlyShareMessage(null, "notice"))
+    }
+
+    @Test
+    fun federatedMarkersKeepWholeIdsWithinTheServerLimit() {
+        assertEquals("cf1:12,34", federatedFileMarker(listOf("12", "34")))
+        assertEquals("cf1:" + "1".repeat(60), federatedFileMarker(listOf("1".repeat(60), "2")))
+        assertThrows(IllegalArgumentException::class.java) { federatedFileMarker(listOf("1".repeat(61))) }
+        assertThrows(IllegalArgumentException::class.java) { federatedFileMarker(listOf("not-a-number")) }
     }
 
     @Test
@@ -93,14 +159,21 @@ class ReadOnlySharerTest {
         }
 
     @Test
+    fun refusesToAttachInARemotelyHostedRoomWithoutRecipients() {
+        assertThrows(IOException::class.java) {
+            runBlocking { sharer(FakeForwardApi(listOf(ME))).uploadRecipients("me", OWN_CLOUD_ID, true) }
+        }
+    }
+
+    @Test
     fun theRecipientsOfAnUploadAreToldAboutItInItsPlaceholder() =
         runTest {
             val api = FakeForwardApi(members = emptyList(), failingRecipients = setOf(DAVE.shareWith))
 
-            val unreached = sharer(api).shareUpload(UPLOAD, listOf(CAROL, DAVE)) {}
+            val unreached = sharer(api).shareUpload(UPLOAD, listOf(CAROL, DAVE), beforeSend = {}) {}
 
             assertEquals(listOf(DAVE.shareWith), unreached)
-            assertEquals("message \"Our trip\nnotice\" silent=false ref=ref-1 replyTo=42", api.calls.last())
+            assertEquals("message \"Our trip\nnotice\" silent=false ref=cf1:1 replyTo=42", api.calls.last())
         }
 
     @Test
@@ -108,7 +181,7 @@ class ReadOnlySharerTest {
         runTest {
             val api = FakeForwardApi(members = emptyList(), failingRecipients = setOf(CAROL.shareWith))
 
-            assertNull(sharer(api).shareUpload(UPLOAD, listOf(CAROL)) {})
+            assertNull(sharer(api).shareUpload(UPLOAD, listOf(CAROL), beforeSend = {}) {})
             assertTrue(api.calls.none { it.startsWith("message") })
         }
 
@@ -117,7 +190,7 @@ class ReadOnlySharerTest {
         runTest {
             val api = FakeForwardApi(members = emptyList(), messageFails = true)
 
-            assertNull(sharer(api).shareUpload(UPLOAD, listOf(CAROL)) {})
+            assertNull(sharer(api).shareUpload(UPLOAD, listOf(CAROL), beforeSend = {}) {})
         }
 
     @Test
@@ -139,10 +212,11 @@ class ReadOnlySharerTest {
         private const val OWN_CLOUD_ID = "me@server.example.com"
         private val UPLOAD = ReadOnlyUpload(
             fileName = "photo.jpg",
-            notice = "notice",
+            notice = { "notice" },
             talkMetaData = "{\"caption\":\"Our trip\",\"replyTo\":\"42\"}",
             referenceId = "ref-1"
         )
         private const val HTTP_INSUFFICIENT_STORAGE = 507
+        private const val HTTP_METHOD_NOT_ALLOWED = 405
     }
 }

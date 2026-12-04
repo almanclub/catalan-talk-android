@@ -137,6 +137,7 @@ class ChatViewModelRoomJoinTest {
             mock<AudioFocusRequestManager>(),
             userManager,
             mockWithEmptyFlows<BlockedUsersRepository>(),
+            mock(),
             appScope,
             USER,
             TOKEN,

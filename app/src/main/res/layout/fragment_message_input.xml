@@ -63,6 +63,11 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content" />
 
+            <androidx.compose.ui.platform.ComposeView
+                android:id="@+id/pending_attachments"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
             <com.nextcloud.talk.ui.MessageInput
                 android:id="@+id/fragment_message_input_view"
                 android:layout_width="match_parent"

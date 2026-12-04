@@ -84,7 +84,7 @@ class FileForwarderTest {
                     "mkcol /Talk-forwarded/uuid-1",
                     "copy /Photos/photo.jpg to /Talk-forwarded/uuid-1/photo.jpg",
                     "share /Talk-forwarded/uuid-1/photo.jpg read-only with 6:carol@other.example.com",
-                    "message \"Our trip\nnotice photo.jpg\" silent=true"
+                    "message \"Our trip\nnotice photo.jpg\" silent=true ref=cf1:1"
                 ),
                 api.calls
             )

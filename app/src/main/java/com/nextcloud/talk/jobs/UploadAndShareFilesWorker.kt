@@ -39,6 +39,7 @@ import com.nextcloud.talk.chat.forward.ReadOnlySharer
 import com.nextcloud.talk.chat.forward.ReadOnlyUpload
 import com.nextcloud.talk.data.database.dao.ChatMessagesDao
 import com.nextcloud.talk.data.database.model.SendStatus
+import com.nextcloud.talk.data.database.model.FederatedUploadReferenceEntity
 import com.nextcloud.talk.data.user.model.User
 import com.nextcloud.talk.models.json.chatpostattachment.PostConversationAttachmentRequestDto
 import com.nextcloud.talk.models.json.chatprobeattachmentfolder.ChatProbeAttachmentDataDto
@@ -271,7 +272,11 @@ class UploadAndShareFilesWorker(val context: Context, workerParameters: WorkerPa
         } ?: return sourceFileUri
 
         file = compressedFile
-        fileName = compressedFile.name
+        fileName = if (inputData.getBoolean(PASTED_IMAGE, false) && ImageCompressor.isCompressible(mimeType)) {
+            "${originalFile.nameWithoutExtension}.jpg"
+        } else {
+            compressedFile.name
+        }
         return Uri.fromFile(compressedFile)
     }
 
@@ -431,11 +436,22 @@ class UploadAndShareFilesWorker(val context: Context, workerParameters: WorkerPa
     @Suppress("Detekt.ReturnCount")
     private fun shareReadOnly(sourceFileUri: Uri, metaData: String?, recipients: List<ReadOnlyRecipient>): Result {
         file?.let { isChunkedUploading = it.length() > CHUNK_UPLOAD_THRESHOLD_SIZE }
-        val notice = context.getString(R.string.nc_forward_file_read_only_notice, fileName)
-        val upload = ReadOnlyUpload(fileName, notice, metaData, referenceId)
+        val upload = ReadOnlyUpload(
+            fileName,
+            { name -> context.getString(R.string.nc_federated_file_notice, name) },
+            metaData,
+            referenceId
+        )
         val unreached = try {
             runBlocking {
-                readOnlySharer.shareUpload(upload, recipients) {
+                readOnlySharer.shareUpload(upload, recipients, beforeSend = { marker ->
+                    val conversationId = internalConversationId ?: throw IOException("Missing conversation ID")
+                    val uploadId = referenceId ?: throw IOException("Missing upload reference")
+                    chatDao.deleteOldFederatedUploadReferences(System.currentTimeMillis() - REFERENCE_RETENTION_MS)
+                    chatDao.addFederatedUploadReference(
+                        FederatedUploadReferenceEntity(conversationId, uploadId, marker, System.currentTimeMillis())
+                    )
+                }) {
                     check(putFile(sourceFileUri, it) && !isStopped && !isCancelled())
                 }
             }
@@ -548,6 +564,7 @@ class UploadAndShareFilesWorker(val context: Context, workerParameters: WorkerPa
     private fun getResourceString(context: Context, resourceId: Int): String = context.resources.getString(resourceId)
 
     companion object {
+        private const val REFERENCE_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
         private val TAG = UploadAndShareFilesWorker::class.simpleName
         private const val DEVICE_SOURCE_FILE = "DEVICE_SOURCE_FILE"
         private const val ROOM_TOKEN = "ROOM_TOKEN"
@@ -557,6 +574,7 @@ class UploadAndShareFilesWorker(val context: Context, workerParameters: WorkerPa
         const val KEY_INTERNAL_CONVERSATION_ID = "INTERNAL_CONVERSATION_ID"
         const val PROGRESS_KEY = "UPLOAD_PROGRESS"
         private const val COMPRESS_IMAGES = "COMPRESS_IMAGES"
+        private const val PASTED_IMAGE = "PASTED_IMAGE"
         private const val ALLOW_UPDATE = "ALLOW_UPDATE"
         private const val IS_HOSTED_ELSEWHERE = "IS_HOSTED_ELSEWHERE"
         private const val MAY_HAVE_REMOTE_MEMBERS = "MAY_HAVE_REMOTE_MEMBERS"
@@ -631,6 +649,7 @@ class UploadAndShareFilesWorker(val context: Context, workerParameters: WorkerPa
             referenceId: String = "",
             internalConversationId: String = "",
             compressImages: Boolean = false,
+            pastedImage: Boolean = false,
             allowUpdate: Boolean = false,
             isHostedElsewhere: Boolean = false,
             mayHaveRemoteMembers: Boolean = false
@@ -644,6 +663,7 @@ class UploadAndShareFilesWorker(val context: Context, workerParameters: WorkerPa
                 .putString(KEY_REFERENCE_ID, referenceId)
                 .putString(KEY_INTERNAL_CONVERSATION_ID, internalConversationId)
                 .putBoolean(COMPRESS_IMAGES, compressImages)
+                .putBoolean(PASTED_IMAGE, pastedImage)
                 .putBoolean(ALLOW_UPDATE, allowUpdate)
                 .putBoolean(IS_HOSTED_ELSEWHERE, isHostedElsewhere)
                 .putBoolean(MAY_HAVE_REMOTE_MEMBERS, mayHaveRemoteMembers)

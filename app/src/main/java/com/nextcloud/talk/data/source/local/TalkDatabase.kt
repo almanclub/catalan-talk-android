@@ -27,6 +27,7 @@ import com.nextcloud.talk.data.database.model.BlockedUserEntity
 import com.nextcloud.talk.data.database.model.ChatBlockEntity
 import com.nextcloud.talk.data.database.model.ChatMessageEntity
 import com.nextcloud.talk.data.database.model.ConversationEntity
+import com.nextcloud.talk.data.database.model.FederatedUploadReferenceEntity
 import com.nextcloud.talk.data.source.local.Migrations.AutoMigration16To17
 import com.nextcloud.talk.data.source.local.converters.ArrayListConverter
 import com.nextcloud.talk.data.source.local.converters.CapabilitiesConverter
@@ -52,9 +53,10 @@ import java.util.Locale
         ConversationEntity::class,
         ChatMessageEntity::class,
         ChatBlockEntity::class,
-        BlockedUserEntity::class
+        BlockedUserEntity::class,
+        FederatedUploadReferenceEntity::class
     ],
-    version = 28,
+    version = 29,
     autoMigrations = [
         AutoMigration(from = 9, to = 10),
         AutoMigration(from = 16, to = 17, spec = AutoMigration16To17::class),
@@ -66,7 +68,8 @@ import java.util.Locale
         AutoMigration(from = 24, to = 25),
         AutoMigration(from = 25, to = 26),
         AutoMigration(from = 26, to = 27),
-        AutoMigration(from = 27, to = 28)
+        AutoMigration(from = 27, to = 28),
+        AutoMigration(from = 28, to = 29)
     ],
     exportSchema = true
 )

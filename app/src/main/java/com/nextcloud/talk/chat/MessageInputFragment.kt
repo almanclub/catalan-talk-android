@@ -9,6 +9,7 @@ package com.nextcloud.talk.chat
 
 import android.content.Context
 import android.content.res.Resources
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CountDownTimer
@@ -39,7 +40,11 @@ import android.widget.PopupMenu
 import android.widget.RelativeLayout
 import android.widget.SeekBar
 import androidx.appcompat.view.ContextThemeWrapper
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.graphics.drawable.toDrawable
@@ -63,8 +68,10 @@ import com.nextcloud.talk.application.NextcloudTalkApplication
 import com.nextcloud.talk.application.NextcloudTalkApplication.Companion.sharedApplication
 import com.nextcloud.talk.callbacks.MentionAutocompleteCallback
 import com.nextcloud.talk.chat.data.model.ChatMessage
+import com.nextcloud.talk.chat.ui.PendingAttachments
 import com.nextcloud.talk.chat.viewmodels.ChatViewModel
 import com.nextcloud.talk.chat.viewmodels.MessageInputViewModel
+import com.nextcloud.talk.chat.viewmodels.PendingAttachmentsViewModel
 import com.nextcloud.talk.data.network.NetworkMonitor
 import com.nextcloud.talk.databinding.FragmentMessageInputBinding
 import com.nextcloud.talk.jobs.UploadAndShareFilesWorker
@@ -89,6 +96,7 @@ import com.nextcloud.talk.utils.ImageEmojiEditText
 import com.nextcloud.talk.utils.SpreedFeatures
 import com.nextcloud.talk.utils.bundle.BundleKeys
 import com.nextcloud.talk.utils.message.MessageUtils
+import com.nextcloud.talk.utils.preferences.AppPreferences
 import com.nextcloud.talk.utils.text.Spans
 import com.otaliastudios.autocomplete.Autocomplete
 import kotlinx.coroutines.flow.collect
@@ -116,9 +124,16 @@ class MessageInputFragment : Fragment() {
     @Inject
     lateinit var dateUtils: DateUtils
 
+    @Inject
+    lateinit var appPreferences: AppPreferences
+
     private enum class KeyboardSendTarget { NONE, EDIT, THREAD, SEND }
 
     private val messageInputViewModel: MessageInputViewModel by activityViewModels()
+    private val pendingAttachmentsViewModel: PendingAttachmentsViewModel by activityViewModels()
+    private val addPendingFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
+        files.forEach { stageAttachment(it, false) }
+    }
     lateinit var binding: FragmentMessageInputBinding
     private lateinit var conversationInternalId: String
     private var typedWhileTypingTimerIsRunning: Boolean = false
@@ -172,6 +187,30 @@ class MessageInputFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        pendingAttachmentsViewModel.initialize(appPreferences.compressUploadImages)
+        binding.pendingAttachments.apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val state by pendingAttachmentsViewModel.state.collectAsState()
+                MaterialTheme(colorScheme = viewThemeUtils.getColorScheme(requireActivity())) {
+                    PendingAttachments(
+                        state,
+                        onAdd = { addPendingFiles.launch(arrayOf("*/*")) },
+                        onRemove = pendingAttachmentsViewModel::remove,
+                        onCompressChange = pendingAttachmentsViewModel::setCompress
+                    )
+                }
+            }
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            pendingAttachmentsViewModel.state.collect { state ->
+                handleButtonsVisibility()
+                if (state.error) {
+                    Snackbar.make(binding.root, R.string.nc_upload_failed, Snackbar.LENGTH_LONG).show()
+                    pendingAttachmentsViewModel.clearError()
+                }
+            }
+        }
         initObservers()
 
         binding.fragmentCreateThreadView.createThreadView.findViewById<EmojiTextInputEditText>(
@@ -486,16 +525,8 @@ class MessageInputFragment : Fragment() {
         // Image keyboard support
         // See: https://developer.android.com/guide/topics/text/image-keyboard
 
-        (binding.fragmentMessageInputView.inputEditText as ImageEmojiEditText).onCommitContentListener = {
-            chatActivity.chatViewModel.uploadFile(
-                fileUri = it.toString(),
-                isVoiceMessage = false,
-                caption = "",
-                roomToken = chatActivity.roomToken,
-                replyToMessageId = chatActivity.getReplyToMessageId(),
-                displayName = chatActivity.currentConversation?.displayName!!
-            )
-        }
+        (binding.fragmentMessageInputView.inputEditText as ImageEmojiEditText).onCommitContentListener =
+            { uri, release -> stageAttachment(uri, true, release) }
 
         binding.fragmentMessageInputView.setAttachmentsListener {
             AttachmentDialog(requireActivity(), requireActivity() as ChatActivity).show()
@@ -712,11 +743,15 @@ class MessageInputFragment : Fragment() {
 
         val isEditModeActive = binding.fragmentEditView.editMessageView.isVisible
         val isThreadCreateModeActive = binding.fragmentCreateThreadView.createThreadView.isVisible
-        val inputContainsText = binding.fragmentMessageInputView.messageInput.text.isNotEmpty()
+        val pending = pendingAttachmentsViewModel.state.value
+        val inputContainsText = binding.fragmentMessageInputView.messageInput.text.isNotEmpty() ||
+            pending.files.isNotEmpty() ||
+            pending.copying > 0
         val threadTitleContainsText = binding.fragmentCreateThreadView.createThreadInput.text?.isNotEmpty() ?: false
         val showScheduleButton = hasScheduledMessages
 
         binding.fragmentMessageInputView.apply {
+            messageSendButton.isEnabled = pending.copying == 0
             when {
                 isEditModeActive -> {
                     messageSendButton.setVisible(false)
@@ -1041,20 +1076,48 @@ class MessageInputFragment : Fragment() {
         !CapabilitiesUtil.isTypingStatusPrivate(chatActivity.conversationUser!!)
 
     private fun submitMessage(sendWithoutNotification: Boolean) {
+        val pending = pendingAttachmentsViewModel.state.value
+        if (pending.copying > 0) return
+        if (pending.files.isNotEmpty() && !chatActivity.chatViewModel.participantPermissions.hasChatPermission()) {
+            Snackbar.make(binding.root, R.string.nc_channel_only_moderators_can_post, Snackbar.LENGTH_LONG).show()
+            return
+        }
         if (binding.fragmentMessageInputView.inputEditText != null) {
             val editable = binding.fragmentMessageInputView.inputEditText!!.editableText
             replaceMentionChipSpans(editable)
             binding.fragmentMessageInputView.inputEditText?.setText("")
             sendStopTypingMessage()
             reportOutgoingDirectShare()
-            sendMessage(
-                editable.toString(),
-                sendWithoutNotification
-            )
+            if (pending.files.isEmpty()) {
+                sendMessage(editable.toString(), sendWithoutNotification)
+            } else {
+                val staged = pendingAttachmentsViewModel.takeFiles()
+                val files = staged.map { it.uri.toString() }.toMutableList()
+                val pastedUris = staged.filter { it.pasted }.map { it.uri.toString() }.toSet()
+                chatActivity.uploadFiles(
+                    files,
+                    editable.toString(),
+                    pending.compress,
+                    silent = sendWithoutNotification,
+                    pastedUris = pastedUris
+                )
+            }
             cancelReply()
             cancelCreateThread()
             chatActivity.requestScrollToNewestMessage()
         }
+    }
+
+    private fun stageAttachment(uri: Uri, pasted: Boolean, release: () -> Unit = {}) {
+        if (!chatActivity.chatViewModel.participantPermissions.hasChatPermission() ||
+            binding.fragmentEditView.editMessageView.isVisible ||
+            binding.fragmentCreateThreadView.createThreadView.isVisible
+        ) {
+            release()
+            Snackbar.make(binding.root, R.string.nc_upload_failed, Snackbar.LENGTH_LONG).show()
+            return
+        }
+        pendingAttachmentsViewModel.stage(requireContext(), uri, pasted, release)
     }
 
     private fun reportOutgoingDirectShare() {
@@ -1132,6 +1195,13 @@ class MessageInputFragment : Fragment() {
         popupMenu.menu.findItem(R.id.send_later_without_notification)?.isVisible = networkMonitor.isOnline.value &&
             CapabilitiesUtil.hasSpreedFeatureCapability(spreedCapabilities, SpreedFeatures.SILENT_SEND) &&
             CapabilitiesUtil.hasSpreedFeatureCapability(spreedCapabilities, SpreedFeatures.SCHEDULED_MESSAGES)
+
+        if (pendingAttachmentsViewModel.state.value.files.isNotEmpty() ||
+            pendingAttachmentsViewModel.state.value.copying > 0
+        ) {
+            popupMenu.menu.findItem(R.id.send_later)?.isVisible = false
+            popupMenu.menu.findItem(R.id.send_later_without_notification)?.isVisible = false
+        }
 
         popupMenu.setOnMenuItemClickListener { item: MenuItem ->
             when (item.itemId) {

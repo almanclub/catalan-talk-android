@@ -214,6 +214,7 @@ class ChatViewModelUploadFileTest {
             blockedUsersRepository = mock {
                 on { observeBlockedActors(any()) } doReturn flowOf(emptySet())
             },
+            federatedFileResolver = mock(),
             appScope = CoroutineScope(Dispatchers.Unconfined),
             initialUser = user,
             chatRoomToken = "room",

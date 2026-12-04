@@ -14,6 +14,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
 import com.nextcloud.talk.data.database.model.ChatMessageEntity
+import com.nextcloud.talk.data.database.model.FederatedUploadReferenceEntity
 import com.nextcloud.talk.data.database.model.SendStatus
 import kotlinx.coroutines.flow.Flow
 
@@ -108,6 +109,11 @@ interface ChatMessagesDao {
             .ifEmpty { return }
 
         deleteTempChatMessages(internalConversationId, referenceIds)
+        val federatedReferences = referenceIds.filter { it.startsWith("cf1:") }
+        if (federatedReferences.isNotEmpty()) {
+            val uploads = getUploadReferencesForFederatedFiles(internalConversationId, federatedReferences)
+            if (uploads.isNotEmpty()) deleteTempChatMessages(internalConversationId, uploads)
+        }
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -126,6 +132,28 @@ interface ChatMessagesDao {
     )
     suspend fun hasServerCopyOfReferenceId(internalConversationId: String, referenceId: String): Boolean
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addFederatedUploadReference(reference: FederatedUploadReferenceEntity)
+
+    @Query(
+        """
+        SELECT uploadReferenceId FROM FederatedUploadReferences
+        WHERE internalConversationId = :conversationId AND fileReferenceId IN (:fileReferences)
+        """
+    )
+    suspend fun getUploadReferencesForFederatedFiles(conversationId: String, fileReferences: List<String>): List<String>
+
+    @Query(
+        """
+        SELECT fileReferenceId FROM FederatedUploadReferences
+        WHERE internalConversationId = :conversationId AND uploadReferenceId = :uploadReference
+        """
+    )
+    suspend fun getFederatedFileReferences(conversationId: String, uploadReference: String): List<String>
+
+    @Query("DELETE FROM FederatedUploadReferences WHERE createdAt < :before")
+    suspend fun deleteOldFederatedUploadReferences(before: Long)
+
     /**
      * Stores a temporary message unless the server copy of it is already stored. The counterpart of
      * [upsertChatMessagesAndDeleteTemp], which drops the temporary message once the server copy arrives:
@@ -138,6 +166,12 @@ interface ChatMessagesDao {
     suspend fun upsertTempChatMessageUnlessServerCopyExists(chatMessage: ChatMessageEntity): Boolean {
         val referenceId = chatMessage.referenceId
         if (referenceId != null && hasServerCopyOfReferenceId(chatMessage.internalConversationId, referenceId)) {
+            return false
+        }
+        if (referenceId != null &&
+            getFederatedFileReferences(chatMessage.internalConversationId, referenceId)
+                .any { hasServerCopyOfReferenceId(chatMessage.internalConversationId, it) }
+        ) {
             return false
         }
         upsertChatMessage(chatMessage)

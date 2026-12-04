@@ -211,6 +211,15 @@ class MigrationsTest {
         helper.createDatabase(TEST_DB, 27).apply {
             close()
         }
+
+        @Test
+        fun migrate28To29() {
+            helper.createDatabase(TEST_DB, 28).close()
+            helper.runMigrationsAndValidate(TEST_DB, 29, true).use { db ->
+                db.query("SELECT uploadReferenceId, fileReferenceId FROM FederatedUploadReferences LIMIT 0")
+                    .use { assertEquals(2, it.columnCount) }
+            }
+        }
         helper.runMigrationsAndValidate(TEST_DB, 28, true).apply {
             query("SELECT callAttempt FROM ChatMessages LIMIT 0").use { cursor ->
                 assertEquals(1, cursor.columnCount)

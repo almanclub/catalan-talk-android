@@ -32,7 +32,9 @@ interface ForwardApi {
 
     suspend fun shareWithConversation(path: String, referenceId: String, talkMetaData: String)
 
-    suspend fun shareReadOnly(path: String, recipient: ReadOnlyRecipient)
+    suspend fun receivedMountpoints(): Set<String>
+
+    suspend fun shareReadOnly(path: String, recipient: ReadOnlyRecipient): String
 
     /** Sends [message], with [referenceId] or a new one, as reply to the message [replyTo] unless it is 0. */
     suspend fun sendMessage(message: String, silent: Boolean, referenceId: String? = null, replyTo: Int = 0)
@@ -94,11 +96,15 @@ class FileForwarder(
         if (recipients.readOnly.isEmpty()) {
             return recipients.usesAttachment
         }
-        val isSharedWithAnyone = shareReadOnly(file, recipients.readOnly, unreachedRecipients)
-        if (!recipients.usesAttachment && isSharedWithAnyone) {
-            api.sendMessage(readOnlyShareMessage(file.caption, readOnlyNotice(file.name)), silent)
+        val shared = shareReadOnly(file, recipients.readOnly, unreachedRecipients)
+        if (!recipients.usesAttachment && shared != null) {
+            api.sendMessage(
+                readOnlyShareMessage(file.caption, readOnlyNotice(shared.fileName)),
+                silent,
+                federatedFileMarker(shared.shareIds)
+            )
         }
-        return recipients.usesAttachment || isSharedWithAnyone
+        return recipients.usesAttachment || shared != null
     }
 
     private suspend fun attach(file: ForwardedFile, referenceId: String, talkMetaData: String) {
@@ -124,12 +130,13 @@ class FileForwarder(
         file: ForwardedFile,
         recipients: List<ReadOnlyRecipient>,
         unreachedRecipients: MutableSet<String>
-    ): Boolean {
-        val unreached = attempt(TAG, "Could not copy a file to share it read-only") {
+    ): ReadOnlyShareResult? {
+        val result = attempt(TAG, "Could not copy a file to share it read-only") {
             ReadOnlySharer(api, newUuid).share(file.name, recipients) { requireSuccess(api.copy(file.path, it)) }
-        } ?: recipients.map { it.shareWith }
+        }
+        val unreached = result?.unreached ?: recipients.map { it.shareWith }
         unreachedRecipients += unreached
-        return unreached.size < recipients.size
+        return result?.takeIf { unreached.size < recipients.size }
     }
 
     companion object {

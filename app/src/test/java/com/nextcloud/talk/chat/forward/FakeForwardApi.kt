@@ -13,12 +13,15 @@ internal class FakeForwardApi(
     private val copyStatuses: MutableMap<String, MutableList<Int>> = mutableMapOf(),
     private val failingRecipients: Set<String> = emptySet(),
     private val folderStatuses: Map<String, Int> = emptyMap(),
-    private val messageFails: Boolean = false
+    private val messageFails: Boolean = false,
+    val receivedMountpoints: Set<String> = emptySet()
 ) : ForwardApi {
     val calls = mutableListOf<String>()
     val referenceIds = mutableListOf<String>()
 
     override suspend fun roomMembers(): List<RoomMember> = members ?: throw IOException("offline")
+
+    override suspend fun receivedMountpoints(): Set<String> = receivedMountpoints
 
     override suspend fun probeAttachmentFolder(fileName: String): AttachmentDraft {
         calls += "probe $fileName"
@@ -52,11 +55,12 @@ internal class FakeForwardApi(
         referenceIds += referenceId
     }
 
-    override suspend fun shareReadOnly(path: String, recipient: ReadOnlyRecipient) {
+    override suspend fun shareReadOnly(path: String, recipient: ReadOnlyRecipient): String {
         if (recipient.shareWith in failingRecipients) {
             throw IOException("share failed")
         }
         calls += "share $path read-only with ${recipient.shareType}:${recipient.shareWith}"
+        return (calls.count { it.startsWith("share ") }).toString()
     }
 
     override suspend fun sendMessage(message: String, silent: Boolean, referenceId: String?, replyTo: Int) {

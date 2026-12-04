@@ -71,6 +71,30 @@ import retrofit2.http.Url
 @Suppress("TooManyFunctions")
 interface NcApiCoroutines {
     @GET
+    suspend fun getFederatedFileMetadata(
+        @Header("Authorization") authorization: String,
+        @Url url: String,
+        @Query("format") format: String = "json"
+    ): Response<ResponseBody>
+
+    @GET
+    suspend fun getReceivedFederatedFile(
+        @Header("Authorization") authorization: String,
+        @Url url: String,
+        @Query("remoteId") remoteId: String,
+        @Query("host") host: String,
+        @Query("format") format: String = "json"
+    ): Response<ResponseBody>
+
+    @HTTP(method = "PROPFIND", hasBody = true)
+    suspend fun mountReceivedFederatedFiles(
+        @Header("Authorization") authorization: String,
+        @Header("Depth") depth: String,
+        @Url url: String,
+        @Body body: RequestBody
+    ): Response<ResponseBody>
+
+    @GET
     @JvmSuppressWildcards
     suspend fun getContactsWithSearchParam(
         @Header("Authorization") authorization: String?,
@@ -625,6 +649,19 @@ interface NcApiCoroutines {
         @Field("talkMetaData") talkMetaData: String?,
         @Field("referenceId") referenceId: String?
     ): GenericOverall
+
+    @FormUrlEncoded
+    @POST
+    @Suppress("LongParameterList")
+    suspend fun createReadOnlyFileShare(
+        @Header("Authorization") authorization: String,
+        @Url url: String,
+        @Field("path") path: String,
+        @Field("shareType") shareType: Int,
+        @Field("shareWith") shareWith: String,
+        @Field("permissions") permissions: Int,
+        @Query("format") format: String = "json"
+    ): Response<ResponseBody>
 
     @GET
     suspend fun getParticipants(@Header("Authorization") authorization: String, @Url url: String): ParticipantsOverall

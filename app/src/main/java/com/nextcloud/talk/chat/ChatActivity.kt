@@ -2727,25 +2727,31 @@ class ChatActivity :
         }
     }
 
-    private fun uploadFiles(
+    @Suppress("LongParameterList")
+    fun uploadFiles(
         files: MutableList<String>,
         caption: String = "",
         compressImages: Boolean = false,
-        allowUpdate: Boolean = false
+        allowUpdate: Boolean = false,
+        silent: Boolean = false,
+        pastedUris: Set<String> = emptySet()
     ) {
         val uploadId = UUID.randomUUID().toString()
+        val replyTo = getReplyToMessageId()
         for (i in 0 until files.size) {
             uploadFile(
                 fileUri = files[i],
                 isVoiceMessage = false,
                 caption = if (i == files.size - 1) caption else "",
                 roomToken = roomToken,
-                replyToMessageId = getReplyToMessageId(),
+                replyToMessageId = replyTo,
                 displayName = currentConversation?.displayName!!,
                 compressImages = compressImages,
                 uploadId = uploadId,
                 order = i + 1,
-                allowUpdate = allowUpdate
+                allowUpdate = allowUpdate,
+                silent = silent,
+                pastedImage = files[i] in pastedUris
             )
         }
     }
@@ -4203,7 +4209,9 @@ class ChatActivity :
         compressImages: Boolean = false,
         uploadId: String? = null,
         order: Int = 1,
-        allowUpdate: Boolean = false
+        allowUpdate: Boolean = false,
+        silent: Boolean = false,
+        pastedImage: Boolean = false
     ) {
         chatViewModel.uploadFile(
             fileUri,
@@ -4215,7 +4223,9 @@ class ChatActivity :
             compressImages,
             uploadId,
             order,
-            allowUpdate
+            allowUpdate,
+            silent,
+            pastedImage
         )
         cancelReply()
     }

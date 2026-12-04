@@ -238,6 +238,7 @@ class ComposePreviewUtils private constructor(context: Context) {
             audioFocusRequestManager = audioFocusRequestManager,
             userManager = userManager,
             blockedUsersRepository = BlockedUsersRepository(DummyBlockedUsersDaoImpl()),
+            federatedFileResolver = com.nextcloud.talk.chat.forward.FederatedFileResolver(ncApiCoroutines),
             appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             initialUser = currentUser,
             chatRoomToken = "",

@@ -15,6 +15,7 @@ import com.nextcloud.talk.chat.data.model.ChatMessage
 import com.nextcloud.talk.conversationlist.data.network.ConversationListUpdater
 import com.nextcloud.talk.data.database.mappers.asEntity
 import com.nextcloud.talk.data.database.model.ChatMessageEntity
+import com.nextcloud.talk.data.database.model.FederatedUploadReferenceEntity
 import com.nextcloud.talk.data.database.model.SendStatus
 import com.nextcloud.talk.data.network.NetworkMonitor
 import com.nextcloud.talk.data.source.local.TalkDatabase
@@ -143,6 +144,34 @@ class OfflineFirstChatRepositoryUploadPlaceholderTest {
             assertNotNull(tempMessage(REFERENCE_ID))
 
             storeServerCopy(SERVER_MESSAGE_ID, REFERENCE_ID)
+
+            assertNull(tempMessage(REFERENCE_ID))
+            assertNotNull(storedMessage(SERVER_MESSAGE_ID))
+        }
+
+    @Test
+    fun `federated server copy removes the upload placeholder`() =
+        runBlocking {
+            addPlaceholder(REFERENCE_ID)
+            db.chatMessagesDao().addFederatedUploadReference(
+                FederatedUploadReferenceEntity(INTERNAL_CONVERSATION_ID, REFERENCE_ID, "cf1:123", 1)
+            )
+
+            storeServerCopy(SERVER_MESSAGE_ID, "cf1:123")
+
+            assertNull(tempMessage(REFERENCE_ID))
+            assertNotNull(storedMessage(SERVER_MESSAGE_ID))
+        }
+
+    @Test
+    fun `late federated placeholder is not inserted after server copy`() =
+        runBlocking {
+            db.chatMessagesDao().addFederatedUploadReference(
+                FederatedUploadReferenceEntity(INTERNAL_CONVERSATION_ID, REFERENCE_ID, "cf1:123", 1)
+            )
+            storeServerCopy(SERVER_MESSAGE_ID, "cf1:123")
+
+            addPlaceholder(REFERENCE_ID)
 
             assertNull(tempMessage(REFERENCE_ID))
             assertNotNull(storedMessage(SERVER_MESSAGE_ID))

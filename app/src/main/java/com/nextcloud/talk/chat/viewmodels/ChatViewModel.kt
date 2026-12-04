@@ -35,6 +35,9 @@ import com.nextcloud.talk.chat.data.io.MediaRecorderManager
 import com.nextcloud.talk.chat.data.model.ChatMessage
 import com.nextcloud.talk.chat.data.model.FileParameters
 import com.nextcloud.talk.chat.data.network.ChatNetworkDataSource
+import com.nextcloud.talk.chat.forward.FederatedFile
+import com.nextcloud.talk.chat.forward.FederatedFileResolver
+import com.nextcloud.talk.chat.forward.federatedFileIds
 import com.nextcloud.talk.chat.ui.model.ChatMessageUi
 import com.nextcloud.talk.chat.ui.model.MessageStatusIcon
 import com.nextcloud.talk.chat.ui.model.MessageTypeContent
@@ -148,6 +151,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import androidx.core.net.toUri
 
@@ -297,6 +301,7 @@ class ChatViewModel @AssistedInject constructor(
     private val audioFocusRequestManager: AudioFocusRequestManager,
     private val userManager: UserManager,
     private val blockedUsersRepository: BlockedUsersRepository,
+    private val federatedFileResolver: FederatedFileResolver,
     @ApplicationScope private val appScope: CoroutineScope,
     @Assisted private val initialUser: User,
     @Assisted private val chatRoomToken: String,
@@ -755,6 +760,47 @@ class ChatViewModel @AssistedInject constructor(
     // ------------------------------
     // Messages
     // ------------------------------
+    private val federatedFiles = MutableStateFlow<Map<String, FederatedFile>>(emptyMap())
+    private val requestedFederatedFiles = ConcurrentHashMap.newKeySet<String>()
+
+    private fun federatedFileKey(message: ChatMessage): String =
+        "${message.jsonMessageId}:${message.referenceId}:${message.actorId}"
+
+    @Suppress("MagicNumber")
+    private fun requestFederatedFiles(messages: Collection<ChatMessage>, user: User) {
+        messages.forEach { message ->
+            if (!message.hasFileAttachment && federatedFileIds(message.referenceId).isNotEmpty()) {
+                val key = federatedFileKey(message)
+                if (requestedFederatedFiles.add(key)) {
+                    viewModelScope.launch {
+                        for (wait in listOf(0L, 3_000L, 7_000L, 20_000L)) {
+                            if (wait > 0) delay(wait)
+                            val file = try {
+                                federatedFileResolver.resolve(message, user)
+                            } catch (e: IOException) {
+                                Log.w(TAG, "Could not resolve federated file", e)
+                                null
+                            }
+                            if (file != null) {
+                                federatedFiles.update { it + (key to file) }
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun enrichFederatedFile(message: ChatMessage, user: User, files: Map<String, FederatedFile>): ChatMessage {
+        val file = files[federatedFileKey(message)]
+        return if (file != null && !message.hasFileAttachment && user.baseUrl != null) {
+            file.applyTo(message, user.baseUrl!!)
+        } else {
+            message
+        }
+    }
+
     private fun Flow<List<ChatMessageEntity>>.mapToChatMessages(userId: String): Flow<List<ChatMessage>> =
         map { entities ->
             entities.map { entity ->
@@ -798,6 +844,10 @@ class ChatViewModel @AssistedInject constructor(
                             now = DirectCallHistory.nowSeconds()
                         ).let(::handleThreadMessages)
                     }
+                    .onEach { requestFederatedFiles(it, user) }
+                    .combine(federatedFiles) { messages, files ->
+                        messages.map { enrichFederatedFile(it, user, files) }
+                    }
             }
             .distinctUntilChanged()
 
@@ -810,7 +860,13 @@ class ChatViewModel @AssistedInject constructor(
                     flowOf(emptyMap())
                 } else {
                     chatRepository.observeParentMessages(ids.toList())
-                        .map { messages -> messages.associateBy { it.jsonMessageId.toLong() } }
+                        .combine(nonNullUserFlow) { messages, user ->
+                            user to messages.map { it.copy(incoming = it.actorId != user.userId) }
+                        }
+                        .onEach { (user, messages) -> requestFederatedFiles(messages, user) }
+                        .combine(federatedFiles) { (user, messages), files ->
+                            messages.associate { it.jsonMessageId.toLong() to enrichFederatedFile(it, user, files) }
+                        }
                 }
             }
 
@@ -2376,7 +2432,9 @@ class ChatViewModel @AssistedInject constructor(
         compressImages: Boolean = false,
         uploadId: String? = null,
         order: Int = 1,
-        allowUpdate: Boolean = false
+        allowUpdate: Boolean = false,
+        silent: Boolean = false,
+        pastedImage: Boolean = false
     ) {
         val metaDataMap = mutableMapOf<String, Any>()
         var room = ""
@@ -2402,6 +2460,9 @@ class ChatViewModel @AssistedInject constructor(
         if (caption != "") {
             metaDataMap["caption"] = caption
         }
+        if (silent) {
+            metaDataMap["silent"] = true
+        }
 
         val referenceId = SendMessageUtils().generateGroupedReferenceId(uploadId ?: UUID.randomUUID().toString(), order)
         metaDataMap["referenceId"] = referenceId
@@ -2426,6 +2487,7 @@ class ChatViewModel @AssistedInject constructor(
                     referenceId = referenceId,
                     internalConversationId = internalConversationId,
                     compressImages = compressImages,
+                    pastedImage = pastedImage,
                     allowUpdate = allowUpdate,
                     isHostedElsewhere = !conversation?.remoteServer.isNullOrEmpty(),
                     mayHaveRemoteMembers = mayHaveRemoteMembers(conversation)
@@ -2768,6 +2830,7 @@ class ChatViewModel @AssistedInject constructor(
         private val TAG = ChatViewModel::class.java.simpleName
         private const val MILLIS_PER_SECOND = 1000L
         private val conversationTypesWithRemoteMembers = setOf(
+            ConversationEnums.ConversationType.ROOM_TYPE_ONE_TO_ONE_CALL,
             ConversationEnums.ConversationType.ROOM_GROUP_CALL,
             ConversationEnums.ConversationType.ROOM_PUBLIC_CALL
         )

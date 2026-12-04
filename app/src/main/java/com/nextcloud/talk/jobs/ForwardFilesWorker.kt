@@ -92,7 +92,7 @@ class ForwardFilesWorker(context: Context, workerParams: WorkerParameters) : Cor
         val forwarder = FileForwarder(
             NcForwardApi(ncApi, ncApiCoroutines, user, targetToken),
             forwardSettings(user, CapabilitiesUtil.getAttachmentFolder(spreedCapability)),
-            readOnlyNotice = { applicationContext.getString(R.string.nc_forward_file_read_only_notice, it) }
+            readOnlyNotice = { applicationContext.getString(R.string.nc_federated_file_notice, it) }
         )
         val result = forwarder.forward(files, inputData.getBoolean(KEY_SILENT, false)).let {
             it.copy(failedFiles = missingFiles + it.failedFiles)
